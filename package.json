@@ -1,0 +1,75 @@
+{
+    "name": "knob-rotator",
+    "version": "1.0.0",
+    "description": "A modern rotating knobs plugin for web applications, similar to those found in DAW applications",
+    "main": "dist/knob-rotator.js",
+    "module": "dist/knob-rotator.esm.js",
+    "types": "dist/knob-rotator.d.ts",
+    "files": [
+        "dist",
+        "src",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "rollup -c",
+        "build:watch": "rollup -c -w",
+        "dev": "vite serve demo",
+        "test": "jest",
+        "test:watch": "jest --watch",
+        "lint": "eslint src/**/*.{js,ts}",
+        "lint:fix": "eslint src/**/*.{js,ts} --fix",
+        "type-check": "tsc --noEmit",
+        "clean": "rimraf dist",
+        "prepublishOnly": "npm run clean && npm run build"
+    },
+    "keywords": [
+        "knob",
+        "rotator",
+        "ui",
+        "control",
+        "audio",
+        "daw",
+        "volume",
+        "pan",
+        "javascript",
+        "typescript",
+        "web-components"
+    ],
+    "author": "Your Name",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/username/knob-rotator.git"
+    },
+    "bugs": {
+        "url": "https://github.com/username/knob-rotator/issues"
+    },
+    "homepage": "https://github.com/username/knob-rotator#readme",
+    "devDependencies": {
+        "@rollup/plugin-node-resolve": "^15.2.3",
+        "@rollup/plugin-typescript": "^11.1.5",
+        "@types/jest": "^29.5.8",
+        "@typescript-eslint/eslint-plugin": "^6.12.0",
+        "@typescript-eslint/parser": "^6.12.0",
+        "eslint": "^8.54.0",
+        "jest": "^29.7.0",
+        "jest-environment-jsdom": "^29.7.0",
+        "rimraf": "^5.0.5",
+        "rollup": "^4.5.0",
+        "rollup-plugin-dts": "^6.1.0",
+        "ts-jest": "^29.1.1",
+        "typescript": "^5.3.2",
+        "vite": "^5.0.0"
+    },
+    "peerDependencies": {
+        "jquery": ">=3.0.0"
+    },
+    "peerDependenciesMeta": {
+        "jquery": {
+            "optional": true
+        }
+    },
+    "engines": {
+        "node": ">=16.0.0"
+    }
+}

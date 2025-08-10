@@ -1,0 +1,347 @@
+/**
+ * Base styles for KnobRotator
+ * 
+ * These styles provide the essential functionality and appearance.
+ * Override these styles in your own CSS for custom styling.
+ */
+
+/* Root CSS custom properties for theming */
+:root {
+  --knob-rotator-primary-color: #007bff;
+  --knob-rotator-secondary-color: #6c757d;
+  --knob-rotator-success-color: #28a745;
+  --knob-rotator-danger-color: #dc3545;
+  --knob-rotator-warning-color: #ffc107;
+  --knob-rotator-info-color: #17a2b8;
+  --knob-rotator-light-color: #f8f9fa;
+  --knob-rotator-dark-color: #343a40;
+
+  --knob-rotator-border-radius: 50%;
+  --knob-rotator-transition: all 0.2s ease-in-out;
+  --knob-rotator-focus-shadow: 0 0 0 3px rgba(0, 123, 255, 0.25);
+  --knob-rotator-hover-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+
+  --knob-rotator-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --knob-rotator-font-size: 14px;
+}
+
+/* Container for the knob */
+.knob-rotator-container {
+  position: relative;
+  display: inline-block;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  font-family: var(--knob-rotator-font-family);
+  font-size: var(--knob-rotator-font-size);
+}
+
+/* The actual knob element */
+.knob-rotator-knob {
+  position: relative;
+  display: block;
+  width: 64px;
+  height: 64px;
+  background-repeat: no-repeat;
+  background-position: 0 0;
+  border: none;
+  outline: none;
+  cursor: pointer;
+  transition: var(--knob-rotator-transition);
+  border-radius: var(--knob-rotator-border-radius);
+
+  /* Default knob appearance for when no background image is provided */
+  background-color: var(--knob-rotator-light-color);
+  border: 2px solid var(--knob-rotator-secondary-color);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+/* Knob indicator (appears when no background image is used) */
+.knob-rotator-knob::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 3px;
+  height: 16px;
+  background-color: var(--knob-rotator-primary-color);
+  border-radius: 2px;
+  transform: translateX(-50%);
+  transform-origin: 50% calc(100% + 16px);
+  transition: var(--knob-rotator-transition);
+}
+
+/* Rotate the indicator based on knob value */
+.knob-rotator-knob {
+  --knob-rotation: calc(var(--knob-progress, 0) * 270deg - 135deg);
+}
+
+.knob-rotator-knob::before {
+  transform: translateX(-50%) rotate(var(--knob-rotation));
+}
+
+/* Hidden input field */
+.knob-rotator-input {
+  position: absolute;
+  left: -9999px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Hover state */
+.knob-rotator-container:hover .knob-rotator-knob:not(.knob-rotator--disabled .knob-rotator-knob) {
+  box-shadow: var(--knob-rotator-hover-shadow);
+  transform: scale(1.05);
+}
+
+.knob-rotator--hover .knob-rotator-knob {
+  box-shadow: var(--knob-rotator-hover-shadow);
+  transform: scale(1.05);
+}
+
+/* Focus state */
+.knob-rotator--focus .knob-rotator-knob {
+  box-shadow: var(--knob-rotator-focus-shadow);
+  outline: none;
+}
+
+/* Dragging state */
+.knob-rotator--dragging .knob-rotator-knob {
+  transform: scale(0.95);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+
+.knob-rotator--dragging {
+  cursor: grabbing !important;
+  cursor: -webkit-grabbing !important;
+  cursor: -moz-grabbing !important;
+}
+
+/* Disabled state */
+.knob-rotator--disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.knob-rotator--disabled .knob-rotator-knob {
+  cursor: not-allowed;
+  background-color: var(--knob-rotator-light-color);
+  border-color: var(--knob-rotator-secondary-color);
+}
+
+.knob-rotator--disabled .knob-rotator-knob::before {
+  background-color: var(--knob-rotator-secondary-color);
+}
+
+/* Cursor styles for different drag directions */
+.knob-rotator--cursor-vertical .knob-rotator-knob {
+  cursor: ns-resize;
+}
+
+.knob-rotator--cursor-horizontal .knob-rotator-knob {
+  cursor: ew-resize;
+}
+
+/* Size variants */
+.knob-rotator--small .knob-rotator-knob {
+  width: 32px;
+  height: 32px;
+}
+
+.knob-rotator--small .knob-rotator-knob::before {
+  top: 4px;
+  width: 2px;
+  height: 8px;
+  transform-origin: 50% calc(100% + 8px);
+}
+
+.knob-rotator--large .knob-rotator-knob {
+  width: 96px;
+  height: 96px;
+}
+
+.knob-rotator--large .knob-rotator-knob::before {
+  top: 12px;
+  width: 4px;
+  height: 24px;
+  transform-origin: 50% calc(100% + 24px);
+}
+
+/* Color variants */
+.knob-rotator--primary .knob-rotator-knob {
+  border-color: var(--knob-rotator-primary-color);
+}
+
+.knob-rotator--primary .knob-rotator-knob::before {
+  background-color: var(--knob-rotator-primary-color);
+}
+
+.knob-rotator--success .knob-rotator-knob {
+  border-color: var(--knob-rotator-success-color);
+}
+
+.knob-rotator--success .knob-rotator-knob::before {
+  background-color: var(--knob-rotator-success-color);
+}
+
+.knob-rotator--danger .knob-rotator-knob {
+  border-color: var(--knob-rotator-danger-color);
+}
+
+.knob-rotator--danger .knob-rotator-knob::before {
+  background-color: var(--knob-rotator-danger-color);
+}
+
+.knob-rotator--warning .knob-rotator-knob {
+  border-color: var(--knob-rotator-warning-color);
+}
+
+.knob-rotator--warning .knob-rotator-knob::before {
+  background-color: var(--knob-rotator-warning-color);
+}
+
+/* Animation styles */
+.knob-rotator-knob {
+  transition-property: transform, box-shadow, background-position;
+}
+
+.knob-rotator--animating .knob-rotator-knob {
+  transition-duration: var(--knob-animation-duration, 200ms);
+  transition-timing-function: var(--knob-animation-easing, ease-out);
+}
+
+/* High contrast mode support */
+@media (prefers-contrast: high) {
+  .knob-rotator-knob {
+    border-width: 3px;
+  }
+
+  .knob-rotator-knob::before {
+    width: 4px;
+    height: 18px;
+  }
+}
+
+/* Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  .knob-rotator-knob {
+    transition: none;
+  }
+
+  .knob-rotator-container:hover .knob-rotator-knob {
+    transform: none;
+  }
+
+  .knob-rotator--hover .knob-rotator-knob,
+  .knob-rotator--dragging .knob-rotator-knob {
+    transform: none;
+  }
+}
+
+/* Dark mode support */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --knob-rotator-light-color: #495057;
+    --knob-rotator-dark-color: #f8f9fa;
+    --knob-rotator-secondary-color: #adb5bd;
+  }
+
+  .knob-rotator-knob {
+    background-color: var(--knob-rotator-dark-color);
+    box-shadow: inset 0 1px 3px rgba(255, 255, 255, 0.1);
+  }
+}
+
+/* Screen reader only text */
+.knob-rotator__sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+/* Description element for accessibility */
+.knob-rotator__description {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+/* Loading state */
+.knob-rotator--loading .knob-rotator-knob {
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.knob-rotator--loading .knob-rotator-knob::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border: 2px solid var(--knob-rotator-primary-color);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: knob-rotator-spin 1s linear infinite;
+}
+
+@keyframes knob-rotator-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Error state */
+.knob-rotator--error .knob-rotator-knob {
+  border-color: var(--knob-rotator-danger-color);
+  background-color: rgba(220, 53, 69, 0.1);
+}
+
+.knob-rotator--error .knob-rotator-knob::before {
+  background-color: var(--knob-rotator-danger-color);
+}
+
+/* Value display */
+.knob-rotator__value-display {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: 8px;
+  padding: 4px 8px;
+  background-color: rgba(0, 0, 0, 0.8);
+  color: white;
+  font-size: 12px;
+  border-radius: 4px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease-in-out;
+  white-space: nowrap;
+}
+
+.knob-rotator--focus .knob-rotator__value-display,
+.knob-rotator--dragging .knob-rotator__value-display {
+  opacity: 1;
+}
+
+/* Tooltip arrow */
+.knob-rotator__value-display::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+  border-bottom-color: rgba(0, 0, 0, 0.8);
+}
