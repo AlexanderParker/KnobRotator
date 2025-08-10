@@ -1,612 +1,938 @@
-(function( $ ) {
+/**
+ * Core KnobRotator class implementation
+ */
 
-	var methods = {
-		
-		init: function( options ) {
+import { KnobRotatorOptions, KnobRotatorInstance, KnobRotatorData, KnobRotatorEvent, Position, Displacement, ValidationResult } from "../types/interfaces";
+import { DEFAULT_OPTIONS, CSS_CLASSES, EVENTS, KEYBOARD_KEYS, POINTER_CONFIG } from "../types/constants";
+import { validateOptions, validateValue, validateElement } from "../utils/validation";
+import { clamp, mapRange, calculateDetentValue, calculateStepValue, valueToFrame } from "../utils/math";
+import {
+  createElement,
+  addClass,
+  removeClass,
+  toggleClass,
+  hasClass,
+  setCSSProperties,
+  getEventPosition,
+  getElementCenter,
+  addEventListener,
+  removeEventListener,
+  focusElement,
+  blurElement,
+} from "../utils/dom";
+import { EventEmitter, createKnobEvent, normalizeWheelDelta, preventContextMenu, preventSelection } from "../utils/events";
+import { AnimationManager, getEasingFunction } from "../utils/animation";
+import {
+  setAriaAttributes,
+  updateAriaValue,
+  formatValueWithUnits,
+  handleKnobKeyboard,
+  announceToScreenReader,
+  createKnobDescription,
+} from "../utils/accessibility";
 
-			// Lets have some default settings
-			var settings = $.extend({
-			
-				// The default class - over-ride this for different knob styles
-				classes: ['rot-knob'],
-						
-				// The number of frames in the knob image
-				frameCount: 64,
-				
-				// The dimensions of the source frame in PX
-				frameWidth: 64,
-				frameHeight: 64,
-							
-				// The value range				
-				minimumValue: -100,
-				maximumValue: 100,				
-							
-				// If detent is true, detentValue specifies the snap value				
-				// detentThreshold specifies the value range either side that
-				// will 'snap' to the detentValue
-				detent: false,	
-				detentValue: 0,
-				detentThreshold: 10,
-				
-				// If the knob has a discrete number of steps, how many?
-				// Discrete steps can be used for things like a switch you can drag
-				// on or off, etc.				
-				discreteSteps: false,
-				stepCount: 2,
-				
-				// If dragVertical is false, horizontal dragging modifies the value				
-				dragVertical: true,
-				
-				// Invert the direction of the change
-				invertDirection: false,				
-			
-				// The speed at which the knob value changes when dragged 
-				// Higher numbers equal faster drag speed				
-				dragMultiplier: 1,
-				
-				// Whether or not to hide the associated input element
-				hideInput: false,
-				
-				// Whether or not to hide the real value field
-				hideRealValue: true,				
-				
-				// If isToggle is true, rather than dragging to change the value
-				// you simply click to toggle between max and min - all other settings
-				// to do with detenting and steps will be ignored - step count will
-				// be forced to true
-				// Not yet implemented
-				isToggle: true, 
+/**
+ * Main KnobRotator class
+ */
+export class KnobRotator implements KnobRotatorInstance {
+  private element: HTMLElement;
+  private container: HTMLElement;
+  private knobElement: HTMLElement;
+  private options: KnobRotatorOptions;
+  private data: KnobRotatorData;
+  private eventEmitter: EventEmitter;
+  private animationManager: AnimationManager;
+  private isEnabled = true;
+  private isDestroyed = false;
+  private preventSelectionCleanup?: () => void;
+  private preventContextMenuCleanup?: () => void;
+  private descriptionElement?: HTMLElement;
 
-				//Basic callback on refresh
-				callback: function() { }
-			
-			}, options );
-			
-			//Init body data
-			$('body').data('knobRot', {dragging: false});
-			
-			//Add custom CSS			
-			methods.addCssStyles();
+  // Static tracking for global drag state
+  private static globalDragState = {
+    isDragging: false,
+    currentKnob: null as KnobRotator | null,
+    lastPosition: { x: 0, y: 0 },
+    startPosition: { x: 0, y: 0 },
+  };
 
-			return this.each(function() {
-				
-				// Perform a sanity check
-				if ( settings.minimumValue >= settings.maximumValue ) {
-				} else if ( settings.discreteSteps == true && settings.stepCount <= 1 ) {
-					throw 'Knob range error: Maximum value must be greater than minimum value.';
-					throw 'Invalid step count: Discrete knob must have a minimum of 2 steps.';
-				} 					
-				
-				// Buffer the knob element
-				var $this = $(this);
-				
-				// Apply the settings callback
-				$this.callback = settings.callback;
-				
-				// Disable autocomplete
-				$this.attr('autocomplete','off');
-				
-				// knobRot currently only works with text inputs				
-				if ($this.is('input:text')) {					
-				
-					// Create a second text field for real value processing
-					// This field is where the behind-the-scenes floating point value of
-					// the knob is stored.
-					var realValueField = $('<input>', {
-						'type': 'text',
-						'value': parseFloat($this.val()),
-						'autocomplete':'off'
-					});
+  constructor(element: HTMLElement, options: Partial<KnobRotatorOptions> = {}) {
+    // Validate element
+    const elementValidation = validateElement(element);
+    if (!elementValidation.isValid) {
+      throw new Error(`Invalid element: ${elementValidation.error}`);
+    }
 
-					//Set initial data values
-					realValueField.data('knobRot', {
-						'settings': settings,
-						'outputField': $this
-					});					
-					
-					// Attach the real value field to the DOM
-					$this.after(realValueField);				
-									
-					//Calculate some range offsets
-					realValueField.data('knobRot').rangeSize = settings.maximumValue - settings.minimumValue;
-					realValueField.data('knobRot').rangeOffset = 0 - settings.minimumValue;					
-					
-					//Determine the step increment amount					
-					if ( settings.discreteSteps == true ) {					
-						realValueField.data('knobRot').stepIncrement = (settings.maximumValue - settings.minimumValue) / ( settings.stepCount - 1 );
-					}
-					
-					//Calculate the initial value
-					realValueField.data('knobRot').calculatedValue = methods.calculateValue(realValueField);
-					
-					//Calculate the initial frame offset
-					realValueField.data('knobRot').currentFrame = methods.calculateFrame(realValueField);	
-					
-					//Flag to indicate whether or not to refresh the knob value and graphics
-					realValueField.data('knobRot').dirtyData = true;									
+    // Validate and merge options
+    const optionsValidation = validateOptions(options);
+    if (!optionsValidation.isValid) {
+      throw new Error(`Invalid options: ${optionsValidation.error}`);
+    }
 
-					//Create knob graphic div - build the classes string too					
-					var classes = settings.classes.slice();
-					classes[classes.length] = 'rot-knob-base';
-					var forName = $this.attr('name');
-					if (typeof(forName) == 'undefined') {
-						forName = 'unnamed';
-					}
-					var forId = $this.attr('id');
-					if (typeof(forId) == 'undefined') {
-						forId = 'noid';
-					}
-					classes[classes.length] = 'for-input-' + forName + '-' + forId;
-					var knobDiv = $('<div>', { 
-						'class': classes.join(' ')
-					});				
-					
-					// Link the three fields together				
-					knobDiv.data('knobRot', { 
-						'realValue': realValueField,
-						'outputField': $this
-					});
-					
-					realValueField.data('knobRot').knobDiv = knobDiv;
+    this.element = element;
+    this.options = { ...DEFAULT_OPTIONS, ...options };
+    this.eventEmitter = new EventEmitter();
+    this.animationManager = new AnimationManager();
 
-					$this.data('knobRot', { 
-						'knob': knobDiv,
-						'realValue': realValueField
-					});					
-					
-					//Set the style of the grahic div to some sensible defaults
-					knobDiv.css({
-						'width': settings.frameWidth + 'px',
-						'height': settings.frameHeight + 'px',
-						'background-position': methods.calculateBackgroundOffsetX( realValueField ) + 'px 0px',
-						'cursor': methods.getDragCursorClass( realValueField )
-					});					
-										
-					//Bind drag events to the knob div
-					knobDiv.on('mousedown.knobRot', function( event ) {
-						
-						//Only use the main mouse button for mousedown events
-						if (event.which != 1) {
-							return;
-						}
-						
-						$knobDiv = $(this);
+    // Initialize data
+    this.data = this.initializeData();
 
-						// Make sure we're only dragging once
-						if ( $('body').data('knobRot').dragging != true ) {
-												
-							var startOffset = {
-								'left': event.screenX,
-								'top': event.screenY
-							};						
+    // Create DOM structure
+    this.createDOMStructure();
 
-							// Add drag class
-							$knobDiv.addClass('dragging');							
-							
-							// Flag the drag
-							$('body').data('knobRot').dragging = true;							
-							$('body').data('knobRot').lastOffset = startOffset;
-							$('body').data('knobRot').knobDiv = $knobDiv;		
-							
-							// Set the drag cursor
-							$('body').addClass(methods.getDragCursorClass($knobDiv.data('knobRot').realValue));
-							
-							// Trigger some events
-							$knobDiv.data('knobRot').outputField.trigger('knobdragstart', $knobDiv);
-						}
-					});
+    // Setup event listeners
+    this.setupEventListeners();
 
-					// Handle dragging
-					$(document).on('mousemove.knobRot', function( event ) {
-					
-						if ( $('body').data('knobRot').dragging == true ) {
-												
-							//Calculate the distance moved
-							var displacement = {
-								'horizontal': event.screenX - $('body').data('knobRot').lastOffset.left,
-								'vertical': event.screenY - $('body').data('knobRot').lastOffset.top
-							}														
+    // Setup accessibility
+    this.setupAccessibility();
 
-							//Update the drag container's last offser
-							$('body').data('knobRot').lastOffset = {
-								'left': event.screenX,
-								'top': event.screenY
-							}
-							
-							//Update the knob's field with the displaced value
-							methods.updateValue( $('body').data('knobRot').knobDiv.data('knobRot').realValue, displacement );
-							
-							$('body').data('knobRot').knobDiv.data('knobRot').outputField.trigger('knobrefresh', $('body').data('knobRot').knobDiv);
-							$('body').data('knobRot').knobDiv.data('knobRot').outputField.trigger('knobdrag', $('body').data('knobRot').knobDiv);	
-							
-							// Redraw
-							methods.updateCallback($('body').data('knobRot').knobDiv.data('knobRot').realValue);
-						}																
-					});
-					
-					// Stop dragging on mouse up or context menu
-					$(document).on('mouseup.knobRot', function() {
-						methods.stopDrag();
-					});					
-									
-					// Disable document selection if a drag is in progress
-					$('body').on('selectstart.knobRot select.knobRot mousedown.knobRot mouseover.knobRot',function(){			
-						if ($('body').data('knobRot').dragging == true) {
-							return false;
-						}
-					});
-					
-					// Handle knob value change events
-					$this.on('knobrefresh.knobRot', function() {
-					
-						//Execute the custom callback
-						$this.callback();
-						
-						//Do the dirty
-						realValueField.data('knobRot').dirtyData = true;
-					});
-					
-					// Force a refresh of values on certain events					
-					knobDiv.on('mouseover.knobRot mouseout.knobRot mouseup.knobRot', function() {
-						knobDiv.data('knobRot').outputField.trigger('knobrefresh', knobDiv);
-					});
-					
-					// Handle hovering
-					knobDiv.on('mouseover', function() {
-						$this.addClass('hover');
-						var cursorClass = methods.getDragCursorClass(knobDiv.data('knobRot').realValue);						
-						knobDiv.addClass(cursorClass);
-						// Trigger some events
-						knobDiv.data('knobRot').outputField.trigger('knobmouseover', knobDiv);	
-					});
-					knobDiv.on('mouseout', function() {
-						$this.removeClass('hover');						
-						var cursorClass = methods.getDragCursorClass(knobDiv.data('knobRot').realValue);						
-						knobDiv.removeClass(cursorClass);
-						knobDiv.data('knobRot').outputField.trigger('knobmouseout', knobDiv);	
-					});					
-					
-					//Insert the knob graphic div
-					realValueField.after(knobDiv);
-					
-					//Register update callbacks
-					knobDiv.find('*').on('change', function() {
-                        methods.updateCallback(realValueField);
-                    });
-					
-					//Hide the input fields
-					if (settings.hideInput == true) {
-						$this.hide();
-					}
-					
-					//Hide the input fields
-					if (settings.hideRealValue == true) {
-						realValueField.hide();					
-					}										
-					
-					//Disable text entry
-					$this.attr('disabled','disabled');
-					$this.attr('unselectable','on');
-					$this.on('mousedown', function() {return false;});
-					$this.on('mouseover', function() {return false;});
-					
-					//Trigger knob ready events
-					$this.trigger('knobrefresh', knobDiv);					
-					$this.trigger('knobready', knobDiv);
-				}				
-			});
-		}, 
-		 /**
-		  * Returns the calculated value of the knob
-		  */
-		getvalue: function() {
-			$this = $(this);
-			if ($this.is('input:text')) {
-				if ($this.data('knobRot')) {
-					return $this.data('knobRot').calculatedValue;
-				} else {
-					throw 'Can not call "value" on a non-knobRot element';
-				}
-			} else {
-				throw 'Not a valid input element for knobRot.getvalue';
-			}
-		 },	
-		/**
-		 * Set the value of the knob element
-		 */
-		set: function( value ) {
-			return $(this).each( function() {
-				var $this = $(this);
-				if ($this.is('input:text')) {
-					$this.data('knobRot').realValue.val( parseFloat(value) );
-					$this.data('knobRot').realValue.trigger('knobrefresh');
-				}
-			});
-		},
-		/**
-		 * Calculates the step of a knob (accounting for detent,
-		 * ranges, steps, etc.)
-		 * Only really makes sense if discreteSteps is true in the
-		 * knob settings, throws an exception if this is not the case.
-		 */
-		calculateStep: function( $realValueField ) {
-			var knobData = $realValueField.data('knobRot');
-			var knobSettings = knobData.settings;
-			
-			if ( knobSettings.discreteSteps ) {				
-				
-				// Shift the value ranges to be positive numbers starting from 0
-				var adjustedValue = parseFloat($realValueField.val()) + knobData.rangeOffset;
+    // Initial value calculation and rendering
+    this.updateValue(this.getCurrentInputValue(), false);
 
-				// Calculate the fraction of the range the current value represents
-				var rangeFraction = adjustedValue / knobData.rangeSize;
+    // Mark as initialized
+    this.element.setAttribute("data-knob-rotator-initialized", "true");
 
-				// Calculate the step the range fraction represents			
-				var calculatedStep = Math.round( rangeFraction * ( knobSettings.stepCount - 1) );
+    // Emit ready event
+    this.trigger(EVENTS.READY);
+  }
 
-				// Win!
-				return calculatedStep;
-			
-			} else {
-				throw 'Unable to calculate discrete step offset for non-discrete knob.';
-			}			
-		},
-		/**
-		 * Calculates the value of a knob, taking step settings 
-		 * and detenting into account
-		 */
-		 calculateValue: function( $realValueField ) {
+  /**
+   * Gets the current value
+   */
+  getValue(): number {
+    return this.data.calculatedValue;
+  }
 
-			var knobData = $realValueField.data('knobRot');
-			var knobSettings = knobData.settings;
+  /**
+   * Sets the value with optional animation
+   */
+  setValue(value: number, animate = false): void {
+    const validation = validateValue(value, this.options.minimumValue!, this.options.maximumValue!);
+    if (!validation.isValid) {
+      throw new Error(`Invalid value: ${validation.error}`);
+    }
 
-			if ( knobSettings.discreteSteps == true ) {			
-			
-				// Work out the current step
-				var currentStep = methods.calculateStep( $realValueField );
+    if (animate && this.options.animationDuration! > 0) {
+      this.animateToValue(value);
+    } else {
+      this.updateValue(value, true);
+    }
+  }
 
-				// Caluclate the current value based on the increment value
-				// and current step value
-				var calculatedValue = currentStep * knobData.stepIncrement - knobData.rangeOffset;
-				
-			} else {
-				var calculatedValue = parseFloat($realValueField.val());
-			}
-			
-			// Determine if value is to be detented			
-			if ( knobSettings.detent == true && calculatedValue >= knobSettings.detentValue - knobSettings.detentThreshold && calculatedValue <= knobSettings.detentValue + knobSettings.detentThreshold ) {			
+  /**
+   * Gets current options (readonly)
+   */
+  getOptions(): Readonly<KnobRotatorOptions> {
+    return { ...this.options };
+  }
 
-				//Determine if we're "enteringdetent"
-				if ($realValueField.data('knobRot').calculatedValue != calculatedValue 
-				&& ($realValueField.data('knobRot').calculatedValue < knobSettings.detentValue - knobSettings.detentThreshold
-				||  $realValueField.data('knobRot').calculatedValue > knobSettings.detentValue + knobSettings.detentThreshold)) {
+  /**
+   * Updates options
+   */
+  setOptions(newOptions: Partial<KnobRotatorOptions>): void {
+    const validation = validateOptions(newOptions);
+    if (!validation.isValid) {
+      throw new Error(`Invalid options: ${validation.error}`);
+    }
 
-					//Trigger an event
-					$realValueField.data('knobRot').outputField.trigger('knobenterdetent', $realValueField.data('knobRot').knobDiv);
-				}
-			
-				//Detent the value
-				calculatedValue = knobSettings.detentValue;
-				
-			} else if ($realValueField.data('knobRot').calculatedValue ==  knobSettings.detentValue 
-						&& $realValueField.data('knobRot').calculatedValue != calculatedValue 
-						&&  calculatedValue != knobSettings.detentValue) 	
-			{
-			
-					//Trigger an event
-					$realValueField.data('knobRot').outputField.trigger('knobleavedetent', $realValueField.data('knobRot').knobDiv);
-			}
-								
-			// Clamp value to minimum and maximum
-			if ( calculatedValue < knobSettings.minimumValue ) {
-			
-				//Limit the input field's value
-				$realValueField.val( knobSettings.minimumValue );	
+    const oldOptions = { ...this.options };
+    this.options = { ...this.options, ...newOptions };
 
-				//Trigger an event
-				$realValueField.data('knobRot').outputField.trigger('knobvaluemin', $realValueField.data('knobRot').knobDiv);
-				
-				return knobSettings.minimumValue;
-			} else if ( calculatedValue > knobSettings.maximumValue ) {
-			
-				//Limit the input field's value
-				$realValueField.val( knobSettings.maximumValue );
-				
-				//Trigger an event
-				$realValueField.data('knobRot').outputField.trigger('knobvaluemax', $realValueField.data('knobRot').knobDiv);
-				
-				return knobSettings.maximumValue;
-			}
-					
-			return calculatedValue;
-		 },
-		 /**
-		  * Calculates the current animation frame of the knob
-		  */
-		calculateFrame: function( $realValueField ) {
-			
-			var knobData = $realValueField.data('knobRot');
-			var knobSettings = knobData.settings;			
-			
-			//Use the calculated value as it accounts for steps and
-			//detenting, adjusted for range offset
-			var calculatedValue = methods.calculateValue( $realValueField ) + knobData.rangeOffset;
+    // Revalidate current value with new constraints
+    if (newOptions.minimumValue !== undefined || newOptions.maximumValue !== undefined) {
+      const currentValue = this.getValue();
+      const clampedValue = clamp(currentValue, this.options.minimumValue!, this.options.maximumValue!);
+      if (clampedValue !== currentValue) {
+        this.updateValue(clampedValue, true);
+      }
+    }
 
-			//Work out the fraction of the current value over the range
-			var rangeFraction = calculatedValue / knobData.rangeSize;
-			
-			//Work out the frame
-			var calculatedFrame = Math.round(rangeFraction * (knobSettings.frameCount - 1));
+    // Update DOM if necessary
+    this.updateDOMFromOptions(oldOptions);
 
-			//Clamp values
-			if (calculatedFrame > (knobSettings.frameCount - 1)) {
-				return (knobSettings.frameCount - 1);
-			} else if (calculatedFrame < 0) {
-				return 0;
-			}
-			
-			//Trigger a frame change event
-			if ($realValueField.data('knobRot').currentFrame != calculatedFrame) {
-				$realValueField.data('knobRot').outputField.trigger('knobframechange', [knobData, $realValueField.data('knobRot').currentFrame, calculatedFrame]);
-			}
-			
-			return calculatedFrame;
-			
-		},
-		/**
-		 * Work out the background position
-		 */
-		calculateBackgroundOffsetX: function( $realValueField ) {
-			var knobData = $realValueField.data('knobRot');
-			var knobSettings = knobData.settings;	
-			return 0 - methods.calculateFrame( $realValueField ) * knobSettings.frameWidth;
-		},
-		/**
-		 * Animation callback
-		 */
-		updateCallback: function( $realValueField ) {
-		
-			// Refresh the knob graphics and values if required
-			if ($realValueField.data('knobRot').dirtyData == true) {
-				$realValueField.data('knobRot').dirtyData = false;
-				$realValueField.data('knobRot').knobDiv.css('background-position',  methods.calculateBackrgroundOffset( $realValueField ) );
-				$realValueField.data('knobRot').calculatedValue = methods.calculateValue( $realValueField );
-				$realValueField.data('knobRot').outputField.val($realValueField.data('knobRot').calculatedValue);				
-				$realValueField.data('knobRot').outputField.data('knobRot').calculatedValue = $realValueField.data('knobRot').calculatedValue;
-			}
-		},
-		/**
-		 * For internal use only, removes the container used for dragging
-		 * knobs
-		 */
-		stopDrag: function() {
-			
-			if ($('body').data('knobRot').dragging == true) {
-				
-				//Traverse the drag container's data to find the
-				//associated knob
-				var $knobDiv = $('body').data('knobRot').knobDiv;
-				
-				//Unflag the drag on the knob
-				$('body').data('knobRot').dragging = false;
-							
-				// Remove drag class
-				$knobDiv.removeClass('dragging');				
-				
-				//Set the drag cursor
-				$('body').removeClass(methods.getDragCursorClass($knobDiv.data('knobRot').realValue));
-				
-				//Trigger a value update event
-				$knobDiv.data('knobRot').outputField.trigger('knobrefresh');
-			}
-		},
-		/**
-		 * Updates a field's value given a top / left displacement
-		 */
-		 updateValue: function( $realValueField, displacement) {
-			var change = 0;
-			
-			// Switch between horizontal and vertical dragging depending on
-			// defined settings
-			if ($realValueField.data('knobRot').settings.dragVertical) {
-				change = displacement.vertical;
-			} else {
-				change = displacement.horizontal;
-			}
-			
-			// Apply the multiplier
-			change = change * $realValueField.data('knobRot').settings.dragMultiplier;
-			
-			// Apply inversion if set (we sneakily flip the user's choice if
-			// we're doing vertical dragging, as most people see "up" as 
-			// increasing value wheras in screen-space up is a decrease in 
-			// pixel position.
-			
-			if ((!$realValueField.data('knobRot').settings.invertDirection && $realValueField.data('knobRot').settings.dragVertical == true)
-			|| ($realValueField.data('knobRot').settings.invertDirection && $realValueField.data('knobRot').settings.dragVertical == false)) {
-				change = 0 - change;
-			}
-			
-			//Get the current field value
-			var currentValue = parseFloat($realValueField.val());		
-			
-			//Calculate the new value
-			var newValue = currentValue + change;
-			
-			//Clamp the new value to the defined limits
-			if (newValue > $realValueField.data('knobRot').settings.maximumValue) {
-				newValue = $realValueField.data('knobRot').settings.maximumValue;
-			} else if (newValue < $realValueField.data('knobRot').settings.minimumValue) {
-				newValue = $realValueField.data('knobRot').settings.minimumValue;
-			}
-						
-			//Set the new value
-			$realValueField.val(newValue);		
-		 },
-		 /**
-		  * Returns the hover or drag Y offset for the background image
-		  * If background-offset-x and y were in the specs, hover and drag 
-		  * effects would each require one line of CSS instead of this ugly
-		  * jQuery workaround which is prone to breakage when events go missing
-		  * and gives designers and developers less flexibility when designing
-		  * buttons.  And it's slower.  I'm sure they had their reasons...
-		  */
-		calculateBackrgroundOffset: function( $realValueField ) {
-			
-			//Calculate the X offset
-			var offsetX = methods.calculateBackgroundOffsetX( $realValueField ) + 'px';
-			var offsetY = "0px";
+    // Update accessibility
+    this.updateAccessibility();
+  }
 
-			//Calculate the Y offset for hover events
-			if ($realValueField.data('knobRot').outputField.hasClass('hover') && $('body').data('knobRot').dragging == false) {	
-				offsetY = (0 - $realValueField.data('knobRot').settings.frameHeight) + "px";
-			}
-			
-			//If we're dragging and we're dragging the right element, select the dragging graphics
-			if ($('body').data('knobRot').dragging == true && $realValueField.is($('body').data('knobRot').knobDiv.data('knobRot').realValue)) {
-				offsetY = (0 - $realValueField.data('knobRot').settings.frameHeight * 2 ) + "px";
-			}
+  /**
+   * Enables the knob
+   */
+  enable(): void {
+    if (this.isEnabled) return;
 
-			return offsetX + " " + offsetY;
+    this.isEnabled = true;
+    this.element.removeAttribute("disabled");
+    removeClass(this.container, CSS_CLASSES.DISABLED);
+    setAriaAttributes(this.knobElement, { "aria-disabled": "false" });
+  }
 
-		},
-		/**
-		 * Determine whether a vertical or horizontal cursor should be userd
-		 */
-		getDragCursorClass: function( $realValueField ) {
-			if ($realValueField.data('knobRot').settings.dragVertical == true ) {
-				return 'rotknob-n-resize';
-			} else {
-				return 'rotknob-e-resize';
-			}		
-		},
-		/**
-		 * Adds plugin-specific CSS styles to the document
-		 */
-		addCssStyles: function() {
-			var styleElement = $(
-				'<style type="text/css" rel="stylesheet">' +
-				'	.rotknob-n-resize{ cursor: n-resize!important; }' +
-				'	.rotknob-e-resize{ cursor: e-resize!important; }' +			
-				'</style>'
-			).appendTo('body');
-		},
-		stopCallback: function() {
-			if (typeof console !== 'undefined' && typeof(console.log !== 'undefined')) {
-				console.log('stopCallback has been deprecated in favour of event listeners.  You should not have to worry about it anymore.');
-			}
-		}
-	};	
-	/**
-	 * Delegate method execution
-	 */
-	$.fn.knobRot = function( method ) {
-		if ( methods[method] ) {
-			return methods[method].apply( this, Array.prototype.slice.call( arguments, 1 ));
-		} else if ( typeof method === 'object' || ! method ) {
-			return methods.init.apply( this, arguments );
-		} else {
-			$.error( 'Method ' +  method + ' does not exist on jQuery.knobRot' );
-		}    			
-	};	
-})( jQuery );
+  /**
+   * Disables the knob
+   */
+  disable(): void {
+    if (!this.isEnabled) return;
+
+    this.isEnabled = false;
+    this.element.setAttribute("disabled", "disabled");
+    addClass(this.container, CSS_CLASSES.DISABLED);
+    setAriaAttributes(this.knobElement, { "aria-disabled": "true" });
+
+    // Stop any ongoing drag
+    if (KnobRotator.globalDragState.currentKnob === this) {
+      this.stopDrag();
+    }
+  }
+
+  /**
+   * Checks if knob is enabled
+   */
+  isEnabled(): boolean {
+    return this.isEnabled && !this.isDestroyed;
+  }
+
+  /**
+   * Destroys the knob and cleans up
+   */
+  destroy(): void {
+    if (this.isDestroyed) return;
+
+    this.isDestroyed = true;
+
+    // Stop any ongoing drag
+    if (KnobRotator.globalDragState.currentKnob === this) {
+      this.stopDrag();
+    }
+
+    // Cancel animations
+    this.animationManager.cancelAll();
+
+    // Clean up event listeners
+    this.cleanupEventListeners();
+
+    // Clean up DOM
+    this.cleanupDOM();
+
+    // Clear event emitter
+    this.eventEmitter.removeAllListeners();
+
+    // Remove initialization marker
+    this.element.removeAttribute("data-knob-rotator-initialized");
+
+    // Emit destroy event
+    this.trigger(EVENTS.DESTROY);
+  }
+
+  /**
+   * Refreshes the knob
+   */
+  refresh(): void {
+    if (this.isDestroyed) return;
+
+    this.updateValue(this.data.calculatedValue, false);
+    this.updateAccessibility();
+  }
+
+  /**
+   * Gets the DOM element
+   */
+  getElement(): HTMLElement {
+    return this.element;
+  }
+
+  /**
+   * Gets the container element
+   */
+  getContainer(): HTMLElement {
+    return this.container;
+  }
+
+  /**
+   * Adds event listener
+   */
+  on(event: string, handler: (event: KnobRotatorEvent) => void): void {
+    this.eventEmitter.on(event, handler);
+  }
+
+  /**
+   * Removes event listener
+   */
+  off(event: string, handler?: (event: KnobRotatorEvent) => void): void {
+    this.eventEmitter.off(event, handler);
+  }
+
+  /**
+   * Triggers an event
+   */
+  trigger(event: string, data: Partial<KnobRotatorEvent> = {}): void {
+    const eventData = createKnobEvent(event, {
+      value: this.data.calculatedValue,
+      previousValue: this.data.calculatedValue,
+      frame: this.data.currentFrame,
+      previousFrame: this.data.currentFrame,
+      knob: this,
+      ...data,
+    });
+
+    this.eventEmitter.emit(event, eventData);
+
+    // Call option callbacks
+    this.callOptionCallback(event, eventData);
+  }
+
+  /**
+   * Initializes the data structure
+   */
+  private initializeData(): KnobRotatorData {
+    const initialValue = this.getCurrentInputValue();
+    const rangeSize = this.options.maximumValue! - this.options.minimumValue!;
+    const rangeOffset = -this.options.minimumValue!;
+
+    return {
+      calculatedValue: initialValue,
+      currentFrame: 0,
+      dirtyData: true,
+      rangeSize,
+      rangeOffset,
+      stepIncrement: this.options.discreteSteps ? rangeSize / (this.options.stepCount! - 1) : 0,
+      isDragging: false,
+      lastPosition: { x: 0, y: 0 },
+      dragStartPosition: { x: 0, y: 0 },
+      dragStartValue: initialValue,
+      inDetent: false,
+    };
+  }
+
+  /**
+   * Creates the DOM structure
+   */
+  private createDOMStructure(): void {
+    // Create container
+    this.container = createElement("div", {
+      class: [CSS_CLASSES.CONTAINER, ...this.options.classes!].join(" "),
+    });
+
+    // Create knob element
+    this.knobElement = createElement("div", {
+      class: CSS_CLASSES.KNOB,
+      tabindex: "0",
+    });
+
+    // Setup container styles
+    setCSSProperties(this.container, {
+      "knob-frame-width": `${this.options.frameWidth}px`,
+      "knob-frame-height": `${this.options.frameHeight}px`,
+      "knob-frame-count": this.options.frameCount!.toString(),
+    });
+
+    // Setup knob styles
+    this.knobElement.style.width = `${this.options.frameWidth}px`;
+    this.knobElement.style.height = `${this.options.frameHeight}px`;
+    this.knobElement.style.cursor = this.options.dragVertical ? "ns-resize" : "ew-resize";
+
+    // Add knob to container
+    this.container.appendChild(this.knobElement);
+
+    // Hide original input if requested
+    if (this.options.hideInput) {
+      this.element.style.display = "none";
+    }
+
+    // Insert container after original element
+    this.element.parentNode?.insertBefore(this.container, this.element.nextSibling);
+  }
+
+  /**
+   * Sets up event listeners
+   */
+  private setupEventListeners(): void {
+    // Mouse events
+    addEventListener(this.knobElement, "mousedown", this.handleMouseDown);
+    addEventListener(document, "mousemove", this.handleMouseMove);
+    addEventListener(document, "mouseup", this.handleMouseUp);
+
+    // Touch events
+    if (this.options.touchEnabled) {
+      addEventListener(this.knobElement, "touchstart", this.handleTouchStart, { passive: false });
+      addEventListener(document, "touchmove", this.handleTouchMove, { passive: false });
+      addEventListener(document, "touchend", this.handleTouchEnd, { passive: false });
+    }
+
+    // Keyboard events
+    if (this.options.keyboardEnabled) {
+      addEventListener(this.knobElement, "keydown", this.handleKeyDown);
+    }
+
+    // Wheel events
+    addEventListener(this.knobElement, "wheel", this.handleWheel, { passive: false });
+
+    // Focus events
+    addEventListener(this.knobElement, "focus", this.handleFocus);
+    addEventListener(this.knobElement, "blur", this.handleBlur);
+
+    // Hover events
+    addEventListener(this.knobElement, "mouseenter", this.handleMouseEnter);
+    addEventListener(this.knobElement, "mouseleave", this.handleMouseLeave);
+
+    // Input change events
+    addEventListener(this.element, "change", this.handleInputChange);
+
+    // Context menu prevention
+    this.preventContextMenuCleanup = preventContextMenu(this.knobElement);
+  }
+
+  /**
+   * Sets up accessibility features
+   */
+  private setupAccessibility(): void {
+    // Set ARIA attributes
+    setAriaAttributes(this.knobElement, {
+      role: "slider",
+      "aria-label": this.options.ariaLabel || "Rotary Control",
+      "aria-orientation": this.options.dragVertical ? "vertical" : "horizontal",
+      "aria-disabled": "false",
+      tabindex: "0",
+    });
+
+    // Create description if needed
+    if (this.options.ariaLabel) {
+      const descId = `knob-desc-${Math.random().toString(36).substr(2, 9)}`;
+      this.descriptionElement = createKnobDescription(descId, `Use arrow keys to adjust. Page Up/Down for larger steps. Home/End for min/max values.`);
+      document.body.appendChild(this.descriptionElement);
+      setAriaAttributes(this.knobElement, { "aria-describedby": descId });
+    }
+
+    this.updateAccessibility();
+  }
+
+  /**
+   * Updates accessibility attributes
+   */
+  private updateAccessibility(): void {
+    updateAriaValue(
+      this.knobElement,
+      this.data.calculatedValue,
+      this.options.minimumValue!,
+      this.options.maximumValue!,
+      formatValueWithUnits(this.data.calculatedValue)
+    );
+  }
+
+  /**
+   * Gets current input value
+   */
+  private getCurrentInputValue(): number {
+    const inputElement = this.element as HTMLInputElement;
+    const value = parseFloat(inputElement.value) || 0;
+    return clamp(value, this.options.minimumValue!, this.options.maximumValue!);
+  }
+
+  /**
+   * Updates the knob value
+   */
+  private updateValue(newValue: number, updateInput = true): void {
+    const previousValue = this.data.calculatedValue;
+    const previousFrame = this.data.currentFrame;
+
+    // Calculate actual value considering detent and steps
+    let actualValue = newValue;
+
+    // Apply discrete steps if enabled
+    if (this.options.discreteSteps) {
+      actualValue = calculateStepValue(actualValue, this.options.minimumValue!, this.options.maximumValue!, this.options.stepCount!);
+    }
+
+    // Apply detent if enabled
+    if (this.options.detent) {
+      const detentResult = calculateDetentValue(
+        actualValue,
+        this.options.detentValue!,
+        this.options.detentThreshold!,
+        this.options.minimumValue!,
+        this.options.maximumValue!
+      );
+
+      // Trigger detent events
+      if (detentResult.inDetent && !this.data.inDetent) {
+        this.trigger(EVENTS.ENTER_DETENT);
+      } else if (!detentResult.inDetent && this.data.inDetent) {
+        this.trigger(EVENTS.LEAVE_DETENT);
+      }
+
+      actualValue = detentResult.value;
+      this.data.inDetent = detentResult.inDetent;
+    }
+
+    // Clamp to range
+    actualValue = clamp(actualValue, this.options.minimumValue!, this.options.maximumValue!);
+
+    // Update data
+    this.data.calculatedValue = actualValue;
+    this.data.currentFrame = valueToFrame(actualValue, this.options.minimumValue!, this.options.maximumValue!, this.options.frameCount!);
+
+    // Update input value
+    if (updateInput) {
+      (this.element as HTMLInputElement).value = actualValue.toString();
+    }
+
+    // Update visual representation
+    this.updateVisualRepresentation();
+
+    // Update accessibility
+    this.updateAccessibility();
+
+    // Trigger events
+    if (actualValue !== previousValue) {
+      this.trigger(EVENTS.CHANGE, {
+        value: actualValue,
+        previousValue,
+      });
+
+      // Min/max events
+      if (actualValue === this.options.minimumValue) {
+        this.trigger(EVENTS.MIN_VALUE);
+      } else if (actualValue === this.options.maximumValue) {
+        this.trigger(EVENTS.MAX_VALUE);
+      }
+    }
+
+    if (this.data.currentFrame !== previousFrame) {
+      this.trigger(EVENTS.FRAME_CHANGE, {
+        frame: this.data.currentFrame,
+        previousFrame,
+      });
+    }
+  }
+
+  /**
+   * Updates the visual representation
+   */
+  private updateVisualRepresentation(): void {
+    const frameOffset = this.data.currentFrame * this.options.frameWidth!;
+    this.knobElement.style.backgroundPosition = `-${frameOffset}px 0px`;
+
+    // Update CSS custom properties for advanced styling
+    setCSSProperties(this.knobElement, {
+      "knob-value": this.data.calculatedValue.toString(),
+      "knob-frame": this.data.currentFrame.toString(),
+      "knob-progress": ((this.data.calculatedValue - this.options.minimumValue!) / (this.options.maximumValue! - this.options.minimumValue!)).toString(),
+    });
+  }
+
+  /**
+   * Animates to a target value
+   */
+  private animateToValue(targetValue: number): void {
+    const startValue = this.data.calculatedValue;
+    const easingFunction = getEasingFunction(this.options.animationEasing!);
+
+    this.animationManager.animate(
+      "value",
+      startValue,
+      targetValue,
+      this.options.animationDuration!,
+      easingFunction,
+      (currentValue: number) => {
+        this.updateValue(currentValue, true);
+      },
+      () => {
+        // Animation complete
+        this.updateValue(targetValue, true);
+      }
+    );
+  }
+
+  /**
+   * Handles mouse down events
+   */
+  private handleMouseDown = (event: MouseEvent): void => {
+    if (!this.isEnabled || event.button !== POINTER_CONFIG.MOUSE_BUTTON_PRIMARY) {
+      return;
+    }
+
+    event.preventDefault();
+    this.startDrag(getEventPosition(event));
+  };
+
+  /**
+   * Handles mouse move events
+   */
+  private handleMouseMove = (event: MouseEvent): void => {
+    if (KnobRotator.globalDragState.currentKnob === this) {
+      event.preventDefault();
+      this.updateDrag(getEventPosition(event));
+    }
+  };
+
+  /**
+   * Handles mouse up events
+   */
+  private handleMouseUp = (event: MouseEvent): void => {
+    if (KnobRotator.globalDragState.currentKnob === this) {
+      event.preventDefault();
+      this.stopDrag();
+    }
+  };
+
+  /**
+   * Handles touch start events
+   */
+  private handleTouchStart = (event: TouchEvent): void => {
+    if (!this.isEnabled || event.touches.length !== 1) {
+      return;
+    }
+
+    event.preventDefault();
+    this.startDrag(getEventPosition(event));
+  };
+
+  /**
+   * Handles touch move events
+   */
+  private handleTouchMove = (event: TouchEvent): void => {
+    if (KnobRotator.globalDragState.currentKnob === this && event.touches.length === 1) {
+      event.preventDefault();
+      this.updateDrag(getEventPosition(event));
+    }
+  };
+
+  /**
+   * Handles touch end events
+   */
+  private handleTouchEnd = (event: TouchEvent): void => {
+    if (KnobRotator.globalDragState.currentKnob === this) {
+      event.preventDefault();
+      this.stopDrag();
+    }
+  };
+
+  /**
+   * Starts a drag operation
+   */
+  private startDrag(position: Position): void {
+    if (KnobRotator.globalDragState.isDragging) {
+      return;
+    }
+
+    // Update global drag state
+    KnobRotator.globalDragState.isDragging = true;
+    KnobRotator.globalDragState.currentKnob = this;
+    KnobRotator.globalDragState.startPosition = position;
+    KnobRotator.globalDragState.lastPosition = position;
+
+    // Update local state
+    this.data.isDragging = true;
+    this.data.dragStartPosition = position;
+    this.data.dragStartValue = this.data.calculatedValue;
+    this.data.lastPosition = position;
+
+    // Add dragging class
+    addClass(this.container, CSS_CLASSES.DRAGGING);
+
+    // Prevent text selection
+    this.preventSelectionCleanup = preventSelection();
+
+    // Focus the knob
+    focusElement(this.knobElement);
+
+    // Trigger drag start event
+    this.trigger(EVENTS.DRAG_START);
+  }
+
+  /**
+   * Updates a drag operation
+   */
+  private updateDrag(position: Position): void {
+    if (!this.data.isDragging) {
+      return;
+    }
+
+    const displacement: Displacement = {
+      horizontal: position.x - this.data.lastPosition.x,
+      vertical: position.y - this.data.lastPosition.y,
+    };
+
+    // Calculate change based on drag direction
+    let change = this.options.dragVertical ? -displacement.vertical : displacement.horizontal;
+
+    // Apply drag multiplier
+    change *= this.options.dragMultiplier!;
+
+    // Apply inversion if needed
+    if (this.options.invertDirection) {
+      change = -change;
+    }
+
+    // Calculate new value
+    const newValue = this.data.calculatedValue + change;
+
+    // Update position tracking
+    this.data.lastPosition = position;
+    KnobRotator.globalDragState.lastPosition = position;
+
+    // Update value
+    this.updateValue(newValue, true);
+
+    // Trigger drag event
+    this.trigger(EVENTS.DRAG, {
+      value: this.data.calculatedValue,
+    });
+  }
+
+  /**
+   * Stops a drag operation
+   */
+  private stopDrag(): void {
+    if (!this.data.isDragging) {
+      return;
+    }
+
+    // Update global drag state
+    KnobRotator.globalDragState.isDragging = false;
+    KnobRotator.globalDragState.currentKnob = null;
+
+    // Update local state
+    this.data.isDragging = false;
+
+    // Remove dragging class
+    removeClass(this.container, CSS_CLASSES.DRAGGING);
+
+    // Restore text selection
+    if (this.preventSelectionCleanup) {
+      this.preventSelectionCleanup();
+      this.preventSelectionCleanup = undefined;
+    }
+
+    // Trigger drag end event
+    this.trigger(EVENTS.DRAG_END);
+  }
+
+  /**
+   * Handles keyboard events
+   */
+  private handleKeyDown = (event: KeyboardEvent): void => {
+    if (!this.isEnabled) {
+      return;
+    }
+
+    const handled = handleKnobKeyboard(
+      event,
+      this.data.calculatedValue,
+      this.options.minimumValue!,
+      this.options.maximumValue!,
+      this.options.keyboardStep!,
+      this.options.keyboardStep! * 10,
+      (newValue: number) => {
+        this.setValue(newValue, true);
+
+        // Announce to screen readers
+        announceToScreenReader(`Value: ${formatValueWithUnits(newValue)}`, "assertive");
+      }
+    );
+
+    if (handled) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  /**
+   * Handles wheel events
+   */
+  private handleWheel = (event: WheelEvent): void => {
+    if (!this.isEnabled) {
+      return;
+    }
+
+    event.preventDefault();
+
+    const delta = normalizeWheelDelta(event);
+    const step = this.options.keyboardStep!;
+    const change = delta > 0 ? -step : step;
+    const newValue = this.data.calculatedValue + change;
+
+    this.setValue(newValue, true);
+  };
+
+  /**
+   * Handles focus events
+   */
+  private handleFocus = (event: FocusEvent): void => {
+    addClass(this.container, CSS_CLASSES.FOCUS);
+  };
+
+  /**
+   * Handles blur events
+   */
+  private handleBlur = (event: FocusEvent): void => {
+    removeClass(this.container, CSS_CLASSES.FOCUS);
+  };
+
+  /**
+   * Handles mouse enter events
+   */
+  private handleMouseEnter = (event: MouseEvent): void => {
+    if (!this.data.isDragging) {
+      addClass(this.container, CSS_CLASSES.HOVER);
+    }
+  };
+
+  /**
+   * Handles mouse leave events
+   */
+  private handleMouseLeave = (event: MouseEvent): void => {
+    removeClass(this.container, CSS_CLASSES.HOVER);
+  };
+
+  /**
+   * Handles input change events
+   */
+  private handleInputChange = (event: Event): void => {
+    const newValue = this.getCurrentInputValue();
+    if (newValue !== this.data.calculatedValue) {
+      this.updateValue(newValue, false);
+    }
+  };
+
+  /**
+   * Updates DOM based on option changes
+   */
+  private updateDOMFromOptions(oldOptions: KnobRotatorOptions): void {
+    // Update classes
+    if (this.options.classes !== oldOptions.classes) {
+      // Remove old classes
+      if (oldOptions.classes) {
+        removeClass(this.container, ...oldOptions.classes);
+      }
+      // Add new classes
+      if (this.options.classes) {
+        addClass(this.container, ...this.options.classes);
+      }
+    }
+
+    // Update frame dimensions
+    if (this.options.frameWidth !== oldOptions.frameWidth || this.options.frameHeight !== oldOptions.frameHeight) {
+      this.knobElement.style.width = `${this.options.frameWidth}px`;
+      this.knobElement.style.height = `${this.options.frameHeight}px`;
+
+      setCSSProperties(this.container, {
+        "knob-frame-width": `${this.options.frameWidth}px`,
+        "knob-frame-height": `${this.options.frameHeight}px`,
+      });
+    }
+
+    // Update frame count
+    if (this.options.frameCount !== oldOptions.frameCount) {
+      setCSSProperties(this.container, {
+        "knob-frame-count": this.options.frameCount!.toString(),
+      });
+    }
+
+    // Update cursor
+    if (this.options.dragVertical !== oldOptions.dragVertical) {
+      this.knobElement.style.cursor = this.options.dragVertical ? "ns-resize" : "ew-resize";
+    }
+
+    // Update input visibility
+    if (this.options.hideInput !== oldOptions.hideInput) {
+      this.element.style.display = this.options.hideInput ? "none" : "";
+    }
+
+    // Recalculate data if range changed
+    if (
+      this.options.minimumValue !== oldOptions.minimumValue ||
+      this.options.maximumValue !== oldOptions.maximumValue ||
+      this.options.stepCount !== oldOptions.stepCount
+    ) {
+      this.data.rangeSize = this.options.maximumValue! - this.options.minimumValue!;
+      this.data.rangeOffset = -this.options.minimumValue!;
+      this.data.stepIncrement = this.options.discreteSteps ? this.data.rangeSize / (this.options.stepCount! - 1) : 0;
+    }
+  }
+
+  /**
+   * Calls option callbacks
+   */
+  private callOptionCallback(eventType: string, eventData: KnobRotatorEvent): void {
+    try {
+      switch (eventType) {
+        case EVENTS.CHANGE:
+          this.options.onChange?.(eventData.value, this);
+          break;
+        case EVENTS.DRAG_START:
+          this.options.onDragStart?.(this);
+          break;
+        case EVENTS.DRAG:
+          this.options.onDrag?.(eventData.value, this);
+          break;
+        case EVENTS.DRAG_END:
+          this.options.onDragEnd?.(this);
+          break;
+        case EVENTS.ENTER_DETENT:
+          this.options.onEnterDetent?.(this);
+          break;
+        case EVENTS.LEAVE_DETENT:
+          this.options.onLeaveDetent?.(this);
+          break;
+        case EVENTS.MIN_VALUE:
+          this.options.onMinValue?.(this);
+          break;
+        case EVENTS.MAX_VALUE:
+          this.options.onMaxValue?.(this);
+          break;
+      }
+    } catch (error) {
+      console.error(`Error in ${eventType} callback:`, error);
+    }
+  }
+
+  /**
+   * Cleans up event listeners
+   */
+  private cleanupEventListeners(): void {
+    // Remove all event listeners
+    removeEventListener(this.knobElement, "mousedown", this.handleMouseDown);
+    removeEventListener(document, "mousemove", this.handleMouseMove);
+    removeEventListener(document, "mouseup", this.handleMouseUp);
+    removeEventListener(this.knobElement, "touchstart", this.handleTouchStart);
+    removeEventListener(document, "touchmove", this.handleTouchMove);
+    removeEventListener(document, "touchend", this.handleTouchEnd);
+    removeEventListener(this.knobElement, "keydown", this.handleKeyDown);
+    removeEventListener(this.knobElement, "wheel", this.handleWheel);
+    removeEventListener(this.knobElement, "focus", this.handleFocus);
+    removeEventListener(this.knobElement, "blur", this.handleBlur);
+    removeEventListener(this.knobElement, "mouseenter", this.handleMouseEnter);
+    removeEventListener(this.knobElement, "mouseleave", this.handleMouseLeave);
+    removeEventListener(this.element, "change", this.handleInputChange);
+
+    // Clean up prevention functions
+    if (this.preventContextMenuCleanup) {
+      this.preventContextMenuCleanup();
+      this.preventContextMenuCleanup = undefined;
+    }
+
+    if (this.preventSelectionCleanup) {
+      this.preventSelectionCleanup();
+      this.preventSelectionCleanup = undefined;
+    }
+  }
+
+  /**
+   * Cleans up DOM elements
+   */
+  private cleanupDOM(): void {
+    // Remove description element
+    if (this.descriptionElement && this.descriptionElement.parentNode) {
+      this.descriptionElement.parentNode.removeChild(this.descriptionElement);
+    }
+
+    // Remove container
+    if (this.container.parentNode) {
+      this.container.parentNode.removeChild(this.container);
+    }
+
+    // Restore original element
+    if (this.options.hideInput) {
+      this.element.style.display = "";
+    }
+  }
+}
